@@ -1,0 +1,67 @@
+{
+  "name": "Uzum PVZ Checker",
+  "short_name": "Uzum PVZ",
+  "description": "O'zbekistonda Uzum Market PVZ ochish uchun joy tekshirish ilovasi. 1072 mavjud Uzum, AI tahlil, manzilni saqlash.",
+  "start_url": "./index.html",
+  "id": "uz.uzum.pvz-checker",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
+  "orientation": "portrait-primary",
+  "background_color": "#FAFAF7",
+  "theme_color": "#6B2C91",
+  "lang": "uz",
+  "dir": "ltr",
+  "categories": ["business", "utilities", "productivity", "maps"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-192-maskable.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Joylashuvim",
+      "short_name": "GPS",
+      "description": "Hozirgi joyimni tekshirish",
+      "url": "./index.html?gps=1",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Saqlangan joylar",
+      "short_name": "Favorites",
+      "description": "Saqlangan joylar ro'yxati",
+      "url": "./index.html?fav=1",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "form_factor": "narrow"
+    }
+  ],
+  "prefer_related_applications": false
+}

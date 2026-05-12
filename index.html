@@ -1,0 +1,2561 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#6B2C91">
+  <meta name="description" content="O'zbekistonda Uzum Market PVZ ochish uchun joy tekshirish ilovasi. Yashil zonalar — ochish mumkin, qizil — taqiqlangan.">
+  <title>Uzum PVZ Checker — O'zbekiston bo'ylab</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+
+  <!-- MapLibre GL JS -->
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <!-- Turf.js (buffer + difference uchun) -->
+  <script src="https://unpkg.com/@turf/turf@7.1.0/turf.min.js"></script>
+
+  <!-- Uzum ma'lumotlari (RASMIY MA'LUMOT, lokal nusxa) -->
+  <!--
+    Strategiya: LOKAL-BIRINCHI, ONLINE-FALLBACK
+    - Vector tiles (z=8..14, ~8634 tile): data/tiles/{z}/{x}/{y}.pbf
+    - GeoJSON 1072 PVZ: data/uzum-delivery-points.geojson
+    - Online manba (faqat lokal yo'q bo'lsa): api-wms.uzum.uz/franchise/api
+    - Service Worker: lokal-birinchi + online-fallback
+  -->
+  <script>
+    window.UZUM_API_BASE = 'https://api-wms.uzum.uz/franchise/api'; // fallback
+    window.UZUM_LOCAL_TILES = 'data/tiles/{z}/{x}/{y}.pbf';          // birinchi
+    window.UZUM_LOCAL_PVZ = 'data/uzum-delivery-points.geojson';     // birinchi
+  </script>
+
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --purple-dark: #6B2C91;
+      --purple: #8B3FAE;
+      --pink: #FF6B9D;
+      --green: #00C896;
+      --green-dark: #00A878;
+      --green-zone: #00C896;
+      --red: #FF3B5C;
+      --red-dark: #C9203E;
+      --yellow: #FFC845;
+      --yellow-dark: #FF9D38;
+      --bg: #FAFAF7;
+      --card: #FFFFFF;
+      --text: #1A1A2E;
+      --muted: #6B7280;
+      --border: #E5E7EB;
+      --shadow: 0 6px 24px rgba(107, 44, 145, 0.10);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { height: 100%; overflow: hidden; }
+    body {
+      font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      overscroll-behavior: none;
+      position: fixed;
+      width: 100%;
+    }
+
+    /* App container - to'liq ekran xarita */
+    .app {
+      position: relative;
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* TOP BAR — yopishqoq qidiruv */
+    .topbar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 1000;
+      padding: 12px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.96) 0%, rgba(255,255,255,0.85) 80%, rgba(255,255,255,0) 100%);
+      pointer-events: none;
+    }
+    .topbar > * { pointer-events: auto; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding: 0 4px;
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      background: linear-gradient(135deg, var(--purple-dark), var(--pink));
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      font-size: 18px;
+      box-shadow: 0 4px 12px rgba(107, 44, 145, 0.35);
+    }
+    .brand-text { font-weight: 800; font-size: 16px; color: var(--purple-dark); letter-spacing: -0.3px; }
+    .brand-sub { font-size: 11px; color: var(--muted); font-weight: 600; }
+
+    /* QIDIRUV */
+    .search {
+      position: relative;
+      background: white;
+      border-radius: 14px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.10);
+      display: flex;
+      align-items: center;
+      padding: 4px 4px 4px 14px;
+      gap: 8px;
+    }
+    .search-icon { font-size: 18px; opacity: 0.6; }
+    .search-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      padding: 12px 0;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+      background: transparent;
+      min-width: 0;
+    }
+    .search-input::placeholder { color: var(--muted); font-weight: 500; }
+    .search-btn {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      border: none;
+      background: linear-gradient(135deg, var(--purple), var(--pink));
+      color: white;
+      font-size: 18px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .search-btn:active { transform: scale(0.95); }
+
+    /* QIDIRUV NATIJALARI dropdown */
+    .search-results {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: white;
+      border-radius: 14px;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.15);
+      max-height: 320px;
+      overflow-y: auto;
+      display: none;
+    }
+    .search-results.active { display: block; }
+    .search-result-item {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1.35;
+      transition: background 0.15s;
+    }
+    .search-result-item:active { background: var(--bg); }
+    .search-result-item:last-child { border-bottom: none; }
+    .search-result-name { font-weight: 700; color: var(--text); margin-bottom: 2px; }
+    .search-result-meta { font-size: 12px; color: var(--muted); }
+    .search-empty { padding: 16px; text-align: center; color: var(--muted); font-size: 13px; }
+
+    /* GPS tugmasi (xarita ustida o'ng tomon — eng yuqori z-index) */
+    .fab {
+      position: fixed;
+      right: 16px;
+      bottom: calc(135px + var(--safe-bottom));
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #6B2C91, #FF6B9D);
+      color: white;
+      border: 3px solid white;
+      box-shadow: 0 10px 28px rgba(139, 63, 174, 0.55), 0 0 0 4px rgba(139, 63, 174, 0.15);
+      display: grid;
+      place-items: center;
+      font-size: 26px;
+      cursor: pointer;
+      z-index: 9500;
+      transition: transform 0.2s, box-shadow 0.2s;
+      animation: fabPulse 2.5s ease-in-out infinite;
+    }
+    .fab:active { transform: scale(0.92); }
+    .fab.loading { animation: spin 1s linear infinite; }
+    .fab-label {
+      position: fixed;
+      right: 84px;
+      bottom: calc(155px + var(--safe-bottom));
+      background: rgba(26, 26, 46, 0.92);
+      color: white;
+      padding: 6px 12px;
+      border-radius: 100px;
+      font-size: 12px;
+      font-weight: 700;
+      z-index: 9500;
+      pointer-events: none;
+      white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+      animation: fabLabelHint 4s ease-in-out infinite;
+    }
+    @keyframes fabPulse {
+      0%, 100% { box-shadow: 0 10px 28px rgba(139, 63, 174, 0.55), 0 0 0 4px rgba(139, 63, 174, 0.15); }
+      50% { box-shadow: 0 10px 28px rgba(139, 63, 174, 0.65), 0 0 0 10px rgba(139, 63, 174, 0.08); }
+    }
+    @keyframes fabLabelHint {
+      0%, 80%, 100% { opacity: 0; transform: translateX(8px); }
+      10%, 70% { opacity: 1; transform: translateX(0); }
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Legend (xarita ustida chap pastki) */
+    .legend {
+      position: absolute;
+      left: 16px;
+      bottom: calc(120px + var(--safe-bottom));
+      background: white;
+      border-radius: 12px;
+      padding: 10px 12px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.10);
+      font-size: 11px;
+      font-weight: 700;
+      z-index: 800;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .legend-item { display: flex; align-items: center; gap: 8px; }
+    .legend-dot { width: 14px; height: 14px; }
+    /* Olti burchak (hexagon) shaklida */
+    .legend-dot.open-hex {
+      background: #00C896;
+      opacity: 0.95;
+      clip-path: polygon(25% 6.7%, 75% 6.7%, 100% 50%, 75% 93.3%, 25% 93.3%, 0% 50%);
+    }
+    .legend-dot.blocked-hex {
+      background: #9CA3AF;
+      opacity: 0.7;
+      clip-path: polygon(25% 6.7%, 75% 6.7%, 100% 50%, 75% 93.3%, 25% 93.3%, 0% 50%);
+    }
+    .legend-dot.uzum { background: var(--purple-dark); border-radius: 50%; width: 12px; height: 12px; }
+
+    /* MAP */
+    #map {
+      flex: 1;
+      width: 100%;
+      position: relative;
+    }
+    .maplibregl-popup-content {
+      font-family: 'Manrope', sans-serif;
+      font-size: 13px;
+      border-radius: 12px;
+      padding: 12px 14px;
+      line-height: 1.4;
+    }
+    .maplibregl-popup-content strong { color: var(--purple-dark); }
+    .maplibregl-ctrl-attrib { font-size: 9px; opacity: 0.7; }
+
+    /* PASTKI BOTTOM SHEET */
+    .sheet {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: white;
+      border-radius: 24px 24px 0 0;
+      box-shadow: 0 -8px 32px rgba(0,0,0,0.12);
+      max-height: 75vh;
+      overflow-y: auto;
+      z-index: 900;
+      padding: 8px 0 calc(20px + var(--safe-bottom));
+      transform: translateY(calc(100% - 110px));
+      transition: transform 0.35s cubic-bezier(0.32, 0.72, 0, 1);
+    }
+    .sheet.open { transform: translateY(0); }
+    .sheet.full { transform: translateY(0); max-height: 90vh; }
+    .sheet.collapsed {
+      /* Faqat handle ko'rinadi, content ko'rinmaydi */
+      transform: translateY(calc(100% - 32px));
+    }
+    .sheet-top {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 28px;
+      padding-top: 2px;
+    }
+    .sheet-handle {
+      width: 44px;
+      height: 5px;
+      background: var(--border);
+      border-radius: 100px;
+      margin: 8px auto 6px;
+      cursor: grab;
+    }
+    .sheet-close {
+      position: absolute;
+      top: 8px;
+      right: 14px;
+      width: 32px;
+      height: 32px;
+      border: none;
+      border-radius: 50%;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+      transition: transform 0.15s, background 0.15s;
+      z-index: 5;
+    }
+    .sheet-close:active { transform: scale(0.9); background: var(--border); }
+    .sheet-close:hover { background: var(--border); }
+
+    /* Default sheet content (joy tanlanmagan) */
+    .sheet-empty {
+      padding: 14px 20px 24px;
+      text-align: center;
+    }
+    .sheet-empty .hint-icon { font-size: 28px; margin-bottom: 6px; }
+    .sheet-empty p { color: var(--muted); font-size: 13px; line-height: 1.5; margin-bottom: 12px; }
+    .sheet-empty strong { color: var(--text); }
+
+    /* Status card */
+    .status {
+      padding: 22px 20px;
+      border-radius: 22px;
+      margin: 12px 16px 16px;
+      text-align: center;
+      color: white;
+      animation: slideUp 0.4s ease-out;
+    }
+    @keyframes slideUp {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .status.green { background: linear-gradient(135deg, var(--green), var(--green-dark)); }
+    .status.yellow { background: linear-gradient(135deg, var(--yellow), var(--yellow-dark)); color: #2D1810; }
+    .status.red { background: linear-gradient(135deg, var(--red), var(--red-dark)); }
+    .status .icon { font-size: 48px; line-height: 1; }
+    .status .title { font-size: 22px; font-weight: 800; margin: 8px 0 4px; letter-spacing: -0.3px; }
+    .status .subtitle { font-size: 13px; opacity: 0.95; line-height: 1.45; }
+    .status .dist {
+      font-family: 'JetBrains Mono', monospace;
+      background: rgba(255,255,255,0.30);
+      padding: 7px 14px;
+      border-radius: 100px;
+      margin-top: 12px;
+      display: inline-block;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .status .coords {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      opacity: 0.85;
+      margin-top: 8px;
+    }
+
+    /* Apply button */
+    .apply-area { padding: 0 16px 8px; }
+    .btn-apply {
+      width: 100%;
+      padding: 16px;
+      border: none;
+      border-radius: 14px;
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      background: linear-gradient(135deg, var(--green), var(--green-dark));
+      color: white;
+      box-shadow: 0 4px 14px rgba(0, 200, 150, 0.35);
+      text-decoration: none;
+      display: block;
+      text-align: center;
+      min-height: 52px;
+    }
+    .btn-apply:active { transform: scale(0.98); }
+
+    /* AI tahlil tugmasi */
+    .btn-ai {
+      width: 100%;
+      padding: 14px;
+      border: none;
+      border-radius: 14px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      background: linear-gradient(135deg, #6366F1, #8B5CF6);
+      color: white;
+      box-shadow: 0 4px 14px rgba(139, 92, 246, 0.35);
+      min-height: 52px;
+      margin-top: 8px;
+      transition: transform 0.15s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn-ai:active { transform: scale(0.98); }
+    .btn-ai:disabled { opacity: 0.7; cursor: wait; }
+
+    /* AI natija blok */
+    .ai-result { margin-top: 10px; }
+    .ai-content {
+      background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(139, 92, 246, 0.08));
+      border: 1.5px solid rgba(99, 102, 241, 0.25);
+      border-radius: 16px;
+      padding: 16px;
+      animation: slideUp 0.3s ease-out;
+    }
+    .ai-header {
+      font-weight: 800;
+      font-size: 14px;
+      color: #6366F1;
+      margin-bottom: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .ai-body {
+      font-size: 14px;
+      line-height: 1.65;
+      color: var(--text);
+    }
+    .ai-body strong { color: #6366F1; font-weight: 800; }
+    .ai-footer {
+      margin-top: 12px;
+      font-size: 11px;
+      color: var(--muted);
+      text-align: right;
+      font-weight: 600;
+    }
+    .ai-error {
+      background: rgba(255, 59, 92, 0.1);
+      border: 1px solid rgba(255, 59, 92, 0.3);
+      border-radius: 12px;
+      padding: 12px;
+      color: var(--red-dark);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    /* ===== SAQLASH TUGMASI ===== */
+    .btn-save {
+      width: 100%;
+      padding: 14px;
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      background: white;
+      color: var(--text);
+      min-height: 50px;
+      margin-top: 8px;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn-save:active { transform: scale(0.98); }
+    .btn-save.saved {
+      background: linear-gradient(135deg, #FFC845, #FF9D38);
+      color: white;
+      border-color: transparent;
+      box-shadow: 0 4px 12px rgba(255, 157, 56, 0.35);
+    }
+
+    /* ===== FAVORITES FAB (yulduzcha tugmasi) ===== */
+    .fab-fav {
+      bottom: calc(210px + var(--safe-bottom));
+      width: 54px;
+      height: 54px;
+      background: linear-gradient(135deg, #FFC845, #FF9D38);
+      box-shadow: 0 8px 22px rgba(255, 157, 56, 0.45);
+      animation: none;
+      font-size: 22px;
+    }
+    .fab-fav:hover { transform: scale(1.05); }
+
+    /* ===== XARITA QATLAMLARI FAB ===== */
+    .fab-layers {
+      bottom: calc(360px + var(--safe-bottom));
+      width: 50px;
+      height: 50px;
+      background: linear-gradient(135deg, #6366F1, #8B5CF6);
+      box-shadow: 0 8px 22px rgba(99, 102, 241, 0.45);
+      animation: none;
+      font-size: 20px;
+    }
+    .fab-layers:hover { transform: scale(1.05); }
+
+    /* ===== LAYER TANLASH KARTA ===== */
+    .layer-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px;
+      margin: 8px 4px;
+      background: white;
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .layer-card:active { transform: scale(0.99); }
+    .layer-card.active {
+      border-color: var(--purple);
+      background: linear-gradient(135deg, rgba(139, 63, 174, 0.05), rgba(255, 107, 157, 0.05));
+      box-shadow: 0 4px 14px rgba(139, 63, 174, 0.15);
+    }
+    .layer-card-icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      font-size: 24px;
+      flex-shrink: 0;
+    }
+    .layer-card-text { flex: 1; }
+    .layer-card-name {
+      font-weight: 800;
+      font-size: 15px;
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+    .layer-card-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .layer-card-check {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--purple);
+      color: white;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    .layer-card.active .layer-card-check { opacity: 1; }
+
+    /* ===== YANGI PVZ FAB (eslatma) ===== */
+    .fab-new {
+      bottom: calc(285px + var(--safe-bottom));
+      width: 54px;
+      height: 54px;
+      background: linear-gradient(135deg, #00C896, #00A878);
+      box-shadow: 0 8px 22px rgba(0, 168, 120, 0.45);
+      animation: none;
+      font-size: 22px;
+    }
+    .fab-new:hover { transform: scale(1.05); }
+    .new-badge {
+      background: #FF6B9D;
+      box-shadow: 0 2px 6px rgba(255, 107, 157, 0.5);
+    }
+    .fab-badge {
+      position: absolute;
+      top: -4px;
+      right: -4px;
+      min-width: 22px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 100px;
+      background: #FF3B5C;
+      color: white;
+      font-size: 11px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      border: 2px solid white;
+      box-shadow: 0 2px 6px rgba(255, 59, 92, 0.4);
+    }
+
+    /* ===== MODAL (favorites ro'yxati) ===== */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.55);
+      backdrop-filter: blur(4px);
+      z-index: 10000;
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+    }
+    .modal-overlay.active { display: flex; animation: fadeIn 0.2s ease-out; }
+    @keyframes fadeIn { from { opacity: 0 } to { opacity: 1 } }
+
+    .modal {
+      background: white;
+      width: 100%;
+      max-width: 480px;
+      border-radius: 24px 24px 0 0;
+      max-height: 85vh;
+      display: flex;
+      flex-direction: column;
+      animation: slideUpModal 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+    }
+    @keyframes slideUpModal { from { transform: translateY(100%) } to { transform: translateY(0) } }
+    .modal-header {
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-title {
+      font-weight: 800;
+      font-size: 17px;
+      color: var(--text);
+      letter-spacing: -0.3px;
+    }
+    .modal-close {
+      width: 36px;
+      height: 36px;
+      border: none;
+      border-radius: 50%;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 16px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+    }
+    .modal-close:active { transform: scale(0.92); }
+    .modal-body {
+      overflow-y: auto;
+      padding: 8px 12px calc(20px + var(--safe-bottom));
+      -webkit-overflow-scrolling: touch;
+      flex: 1;
+    }
+    .modal-subtitle {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      margin-top: 4px;
+    }
+    .modal-subtitle strong { color: var(--purple-dark); }
+    .modal-footer {
+      padding: 12px 16px calc(16px + var(--safe-bottom));
+      border-top: 1px solid var(--border);
+      background: white;
+    }
+    .btn-notif {
+      width: 100%;
+      padding: 14px;
+      border: none;
+      border-radius: 14px;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      background: linear-gradient(135deg, #6366F1, #8B5CF6);
+      color: white;
+      box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+      min-height: 48px;
+    }
+    .btn-notif:active { transform: scale(0.98); }
+    .btn-notif.enabled {
+      background: linear-gradient(135deg, #00C896, #00A878);
+      box-shadow: 0 4px 12px rgba(0, 200, 150, 0.35);
+    }
+
+    /* ===== FAVORITES ITEMS ===== */
+    .fav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px;
+      margin: 6px 0;
+      background: white;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.15s;
+    }
+    .fav-item:active { transform: scale(0.99); background: var(--bg); }
+    .fav-item-main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .fav-item-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      font-size: 20px;
+      flex-shrink: 0;
+    }
+    .fav-item-icon.green { background: rgba(0, 200, 150, 0.15); }
+    .fav-item-icon.yellow { background: rgba(255, 200, 69, 0.15); }
+    .fav-item-icon.red { background: rgba(255, 59, 92, 0.15); }
+    .fav-item-text { min-width: 0; flex: 1; }
+    .fav-item-name {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .fav-item-meta {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+      font-weight: 600;
+    }
+    .fav-item-actions {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .fav-btn {
+      width: 36px;
+      height: 36px;
+      border: none;
+      border-radius: 10px;
+      background: var(--bg);
+      cursor: pointer;
+      font-size: 15px;
+      display: grid;
+      place-items: center;
+      transition: background 0.15s;
+    }
+    .fav-btn:active { transform: scale(0.92); }
+    .fav-go { background: rgba(99, 102, 241, 0.12); }
+    .fav-del { background: rgba(255, 59, 92, 0.12); }
+
+    /* List card */
+    .card {
+      background: white;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px;
+      margin: 8px 16px 12px;
+    }
+    .card-title {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .pvz-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+    }
+    .pvz-item:last-child { border-bottom: none; }
+    .pvz-name { font-weight: 700; font-size: 14px; line-height: 1.3; }
+    .pvz-meta { font-size: 11px; color: var(--muted); margin-top: 2px; display: flex; gap: 6px; align-items: center; }
+    .pvz-rating {
+      background: linear-gradient(135deg, var(--yellow), var(--yellow-dark));
+      color: #2D1810;
+      padding: 2px 7px;
+      border-radius: 100px;
+      font-weight: 700;
+      font-size: 10px;
+    }
+    .pvz-dist {
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--purple-dark);
+      white-space: nowrap;
+    }
+    .competitor-badge {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 100px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge-wb { background: #CB11AB22; color: #CB11AB; }
+    .badge-ozon { background: #005BFF22; color: #005BFF; }
+    .badge-other { background: #6B72801A; color: #6B7280; }
+
+    /* ===== USER LOCATION MARKER (pulsatsiyali) ===== */
+    .user-location-marker {
+      position: relative;
+      width: 24px;
+      height: 24px;
+    }
+    .ulm-pulse {
+      position: absolute;
+      inset: -8px;
+      border-radius: 50%;
+      background: rgba(99, 102, 241, 0.30);
+      animation: ulmPulse 2s ease-out infinite;
+    }
+    .ulm-dot {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: #6366F1;
+      border: 4px solid white;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    }
+    @keyframes ulmPulse {
+      0% { transform: scale(0.5); opacity: 1; }
+      100% { transform: scale(2.5); opacity: 0; }
+    }
+
+    /* ===== GPS BANER (yuqorida) ===== */
+    .gps-banner {
+      position: fixed;
+      top: 120px;
+      left: 12px;
+      right: 12px;
+      max-width: 460px;
+      margin: 0 auto;
+      color: white;
+      padding: 12px 14px;
+      border-radius: 16px;
+      box-shadow: 0 10px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(255,255,255,0.15);
+      backdrop-filter: blur(10px);
+      z-index: 950;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      animation: gpsBannerIn 0.4s cubic-bezier(0.32, 0.72, 0, 1);
+      cursor: pointer;
+    }
+    @keyframes gpsBannerIn {
+      from { opacity: 0; transform: translateY(-12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .gps-banner-fading { opacity: 0; transform: translateY(-12px); transition: all 0.5s; }
+
+    .gpsb-icon { font-size: 28px; line-height: 1; flex-shrink: 0; }
+    .gpsb-text { flex: 1; min-width: 0; }
+    .gpsb-title {
+      font-size: 15px;
+      font-weight: 800;
+      line-height: 1.2;
+      letter-spacing: -0.2px;
+    }
+    .gpsb-sub {
+      font-size: 11px;
+      opacity: 0.95;
+      margin-top: 2px;
+      font-weight: 600;
+    }
+    .gpsb-sub strong { text-decoration: underline; }
+    .gpsb-detail {
+      background: rgba(255,255,255,0.25);
+      border: none;
+      color: white;
+      padding: 6px 10px;
+      border-radius: 100px;
+      font-weight: 700;
+      font-size: 11px;
+      font-family: inherit;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .gpsb-detail:active { transform: scale(0.95); }
+    .gpsb-close {
+      background: rgba(0,0,0,0.18);
+      border: none;
+      color: white;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .gpsb-close:active { transform: scale(0.9); }
+
+    /* Yashil holatga ko'ra dark text */
+    .gps-banner[style*="200, 150"] { color: #002418; }
+    .gps-banner[style*="200, 69"] { color: #2D1810; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      top: 80px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--text);
+      color: white;
+      padding: 12px 20px;
+      border-radius: 100px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.30);
+      z-index: 9999;
+      animation: toastIn 0.3s ease-out;
+      max-width: 90vw;
+      text-align: center;
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translate(-50%, -10px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+
+    /* Loader overlay */
+    .loader-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(255,255,255,0.85);
+      display: grid;
+      place-items: center;
+      z-index: 5000;
+      backdrop-filter: blur(4px);
+    }
+    .loader-overlay.hidden { display: none; }
+    .loader-content {
+      text-align: center;
+      padding: 24px;
+    }
+    .loader-spinner {
+      width: 44px;
+      height: 44px;
+      border: 4px solid var(--border);
+      border-top-color: var(--purple);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin: 0 auto 14px;
+    }
+    .loader-text { font-size: 14px; font-weight: 700; color: var(--purple-dark); }
+    .loader-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+
+    <!-- Loading overlay -->
+    <div class="loader-overlay" id="loader">
+      <div class="loader-content">
+        <div class="loader-spinner"></div>
+        <div class="loader-text">🍇 Uzum PVZ Checker</div>
+        <div class="loader-sub">Yashil zonalar hisoblanmoqda…</div>
+      </div>
+    </div>
+
+    <!-- TOP BAR (sticky) -->
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-logo">🍇</div>
+        <div>
+          <div class="brand-text">Uzum PVZ Checker</div>
+          <div class="brand-sub" id="brandSub">⏳ Yuklanmoqda…</div>
+        </div>
+      </div>
+      <div class="search">
+        <span class="search-icon">🔍</span>
+        <input
+          type="text"
+          class="search-input"
+          id="searchInput"
+          placeholder="Manzil, mahalla yoki shahar..."
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+        <button class="search-btn" id="searchBtn" aria-label="Qidirish">→</button>
+        <div class="search-results" id="searchResults"></div>
+      </div>
+    </div>
+
+    <!-- MAP -->
+    <div id="map"></div>
+
+    <!-- LEGEND -->
+    <div class="legend">
+      <div class="legend-item">
+        <div class="legend-dot open-hex"></div>
+        <span><strong>Ochish mumkin</strong></span>
+      </div>
+      <div class="legend-item">
+        <div class="legend-dot blocked-hex"></div>
+        <span>Ochib bo'lmaydi</span>
+      </div>
+      <div class="legend-item">
+        <div class="legend-dot uzum"></div>
+        <span>Mavjud Uzum</span>
+      </div>
+    </div>
+
+    <!-- XARITA QATLAMLARI FAB -->
+    <button class="fab fab-layers" id="layersBtn" aria-label="Xarita qatlamlari">🗺️</button>
+
+    <!-- YANGI PVZ FAB (eslatma) -->
+    <button class="fab fab-new" id="newBtn" aria-label="Yangi Uzum PVZ">
+      🔔
+      <span class="fab-badge new-badge" id="newBadge" style="display:none;"></span>
+    </button>
+
+    <!-- FAVORITES FAB -->
+    <button class="fab fab-fav" id="favBtn" aria-label="Saqlangan joylar">
+      ⭐
+      <span class="fab-badge" id="favBadge" style="display:none;"></span>
+    </button>
+
+    <!-- GPS FAB -->
+    <div class="fab-label" id="fabLabel">Joylashuvim</div>
+    <button class="fab" id="gpsBtn" aria-label="Mening joylashuvimni aniqlash">📍</button>
+
+    <!-- FAVORITES MODAL -->
+    <div class="modal-overlay" id="favModal">
+      <div class="modal">
+        <div class="modal-header">
+          <div class="modal-title">⭐ Saqlangan joylar</div>
+          <button class="modal-close" id="favModalClose" aria-label="Yopish">✕</button>
+        </div>
+        <div class="modal-body" id="favList"></div>
+      </div>
+    </div>
+
+    <!-- XARITA QATLAMLARI MODAL -->
+    <div class="modal-overlay" id="layersModal">
+      <div class="modal" style="max-height:auto;">
+        <div class="modal-header">
+          <div class="modal-title">🗺️ Xarita tanlash</div>
+          <button class="modal-close" id="layersModalClose" aria-label="Yopish">✕</button>
+        </div>
+        <div class="modal-body" id="layersList"></div>
+      </div>
+    </div>
+
+    <!-- YANGI PVZ MODAL -->
+    <div class="modal-overlay" id="newModal">
+      <div class="modal">
+        <div class="modal-header">
+          <div>
+            <div class="modal-title">🆕 Yangi PVZ kuzatuv</div>
+            <div class="modal-subtitle" id="newHeaderInfo"></div>
+          </div>
+          <button class="modal-close" id="newModalClose" aria-label="Yopish">✕</button>
+        </div>
+        <div class="modal-body" id="newList"></div>
+        <div class="modal-footer">
+          <button class="btn-notif" id="notifToggleBtn">🔔 Eslatmalarni yoqish</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM SHEET -->
+    <div class="sheet" id="sheet">
+      <div class="sheet-top">
+        <div class="sheet-handle" id="sheetHandle"></div>
+        <button class="sheet-close" id="sheetClose" aria-label="Yopish">✕</button>
+      </div>
+      <div id="sheetContent">
+        <div class="sheet-empty">
+          <div class="hint-icon">👆</div>
+          <p>
+            Xaritada <strong>istalgan joyni bosing</strong> yoki yuqorida
+            <strong>manzilni qidiring</strong>.<br>
+            Yoki <strong>📍 GPS tugmasi</strong> orqali joylashuvingizni aniqlang.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ============ KONSTANTALAR ============
+    const UZUM_RADIUS_KM = 2.0;
+    const YELLOW_THRESHOLD_KM = 1.5;
+    const NEARBY_COMPETITOR_KM = 1.5;
+    const TASHKENT_CENTER = [69.2797, 41.3111]; // [lng, lat] for MapLibre
+    const UZ_BBOX = [55.99, 37.18, 73.16, 45.59]; // O'zbekiston BBox
+
+    let UZUM_PVZ = [];
+    let COMPETITORS = [];
+    let map = null;
+    let userMarker = null;
+    let pickedMarker = null;
+    let searchTimer = null;
+    let sheetState = 'peek'; // peek | open | full
+
+    // ============ MA'LUMOTLARNI YUKLASH ============
+    async function loadData() {
+      // 1) Raqobatchilar (mahalliy fayldan)
+      try {
+        const localRes = await fetch('data/uzum-pvz-data.json');
+        const localData = await localRes.json();
+        COMPETITORS = localData.competitors || [];
+      } catch(e) { console.warn('Raqobatchilar yuklanmadi:', e); }
+
+      // 2) Uzum PVZ ro'yxati — LOKAL nusxa birinchi (data/uzum-delivery-points.geojson)
+      let dataSource = 'Lokal';
+      try {
+        // LOKAL fayldan o'qish (offline ishlash uchun)
+        const localRes = await fetch(UZUM_LOCAL_PVZ);
+        if (!localRes.ok) throw new Error('lokal yo\'q');
+        const localGeo = await localRes.json();
+        UZUM_PVZ = (localGeo.features || []).map((f, i) => ({
+          lat: f.geometry.coordinates[1],
+          lng: f.geometry.coordinates[0],
+          name: f.properties?.name || `Uzum PVZ #${i+1}`,
+          tuman: f.properties?.district || '',
+          ...f.properties
+        }));
+      } catch(e) {
+        console.warn('Lokal PVZ topilmadi, online API\'ga o\'taman:', e);
+        try {
+          const uzumRes = await fetch(`${UZUM_API_BASE}/v1/map/delivery_points`);
+          const uzumGeo = await uzumRes.json();
+          UZUM_PVZ = (uzumGeo.features || []).map((f, i) => ({
+            lat: f.geometry.coordinates[1],
+            lng: f.geometry.coordinates[0],
+            name: f.properties?.name || `Uzum PVZ #${i+1}`,
+            tuman: f.properties?.district || '',
+            ...f.properties
+          }));
+          dataSource = 'Online API';
+        } catch(e2) {
+          // Eski mahalliy 64 PVZ ga qaytish
+          try {
+            const fallback = await fetch('data/uzum-pvz-data.json');
+            const fb = await fallback.json();
+            UZUM_PVZ = fb.uzum_pvz || [];
+            dataSource = 'Eski 64 PVZ';
+          } catch(e3) {}
+        }
+      }
+
+      document.getElementById('brandSub').textContent =
+        `${UZUM_PVZ.length} Uzum • ${COMPETITORS.length} raqobatchi • ${dataSource}`;
+    }
+
+    // ============ MASOFA HISOBLASH (Haversine) ============
+    function getDistance(lat1, lng1, lat2, lng2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLng = (lng2 - lng1) * Math.PI / 180;
+      const a = Math.sin(dLat/2) ** 2 +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLng/2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(a));
+    }
+
+    function findNearestN(lat, lng, list, n = 3, maxKm = Infinity) {
+      return list
+        .map(p => ({ ...p, distance: getDistance(lat, lng, p.lat, p.lng) }))
+        .filter(p => p.distance <= maxKm)
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, n);
+    }
+
+    // Uzum'ning rasmiy zonasini xaritadan o'qish (haqiqiy manba)
+    function getUzumZoneAt(lat, lng) {
+      if (!map || !map.loaded()) return 'unknown';
+      // Bu nuqta uchun pixel koordinatasi
+      const point = map.project([lng, lat]);
+      // Recommended (yashil) layerini birinchi tekshirish
+      const recFeats = map.queryRenderedFeatures(point, { layers: ['zones-recommended-fill'] });
+      if (recFeats && recFeats.length > 0) return 'recommended';
+      const notFeats = map.queryRenderedFeatures(point, { layers: ['zones-not-allowed-fill'] });
+      if (notFeats && notFeats.length > 0) return 'not_allowed';
+      return 'unknown'; // zone tile yuklanmagan yoki ma'lumot yo'q
+    }
+
+    function checkLocation(lat, lng) {
+      const nearest = findNearestN(lat, lng, UZUM_PVZ, 3);
+      const top = nearest[0];
+
+      // RASMIY UZUM ZONASIGA QARASH (asosiy manba)
+      const zone = getUzumZoneAt(lat, lng);
+
+      let status, icon, title, subtitle;
+
+      if (zone === 'recommended') {
+        // Uzum o'zi tavsiya etgan zona — ochish mumkin
+        status = 'green'; icon = '✅'; title = 'Ochish mumkin!';
+        subtitle = top
+          ? `Uzum tavsiya etilgan zona. Eng yaqin Uzum: ${top.distance.toFixed(2)} km.`
+          : `Uzum tavsiya etilgan zona. Bu yerda PVZ ochishingiz mumkin.`;
+      } else if (zone === 'not_allowed') {
+        // Uzum tomondan taqiqlangan — masofadan qat'iy nazar
+        status = 'red'; icon = '❌'; title = 'Ochib bo\'lmaydi';
+        subtitle = top
+          ? `Uzum tomonidan taqiqlangan zona. Eng yaqin Uzum: ${top.distance.toFixed(2)} km. Boshqa joy izlang.`
+          : `Uzum tomonidan taqiqlangan zona. Boshqa joy izlang.`;
+      } else {
+        // Zone ma'lumoti yo'q — 2km qoidasi bilan taxminiy baho
+        if (!top) {
+          status = 'green'; icon = '✅'; title = 'Ehtimol mumkin';
+          subtitle = 'Bu hududda yaqin Uzum PVZ topilmadi (taxminiy).';
+        } else if (top.distance >= UZUM_RADIUS_KM) {
+          status = 'green'; icon = '✅'; title = 'Ehtimol mumkin';
+          subtitle = `Eng yaqin Uzum ${top.distance.toFixed(2)} km uzoqlikda (taxminiy).`;
+        } else {
+          status = 'yellow'; icon = '🟡'; title = 'Aniq emas';
+          subtitle = `Xaritani yaqinlashtirib qayta tekshiring (Uzum zonasi yuklanmagan).`;
+        }
+      }
+
+      const nearbyComp = findNearestN(lat, lng, COMPETITORS, 5, NEARBY_COMPETITOR_KM);
+      return {
+        status, icon, title, subtitle, zone,
+        distance: top ? top.distance : null,
+        nearest, nearbyCompetitors: nearbyComp,
+        canApply: status === 'green',
+        lat, lng
+      };
+    }
+
+    // ============ GEOCODING (Nominatim — BEPUL) ============
+    async function searchAddress(query) {
+      if (!query || query.length < 2) return [];
+      const url = `https://nominatim.openstreetmap.org/search?` + new URLSearchParams({
+        q: query,
+        format: 'json',
+        addressdetails: '1',
+        limit: '7',
+        countrycodes: 'uz',
+        'accept-language': 'uz,ru,en'
+      });
+      try {
+        const res = await fetch(url, {
+          headers: { 'Accept': 'application/json' }
+        });
+        if (!res.ok) throw new Error('Geocoder javob bermadi');
+        return await res.json();
+      } catch (e) {
+        console.warn('Search error:', e);
+        return [];
+      }
+    }
+
+    function renderSearchResults(items) {
+      const container = document.getElementById('searchResults');
+      if (!items || items.length === 0) {
+        container.innerHTML = '<div class="search-empty">Hech narsa topilmadi</div>';
+        container.classList.add('active');
+        return;
+      }
+      container.innerHTML = items.map((item, idx) => {
+        const a = item.address || {};
+        const name = item.display_name.split(',').slice(0, 2).join(',');
+        const meta = [a.city || a.town || a.village, a.state, a.country].filter(Boolean).join(' • ');
+        return `
+          <div class="search-result-item" data-idx="${idx}" data-lat="${item.lat}" data-lng="${item.lon}">
+            <div class="search-result-name">${name}</div>
+            <div class="search-result-meta">${meta || item.display_name}</div>
+          </div>
+        `;
+      }).join('');
+      container.classList.add('active');
+      container.querySelectorAll('.search-result-item').forEach(el => {
+        el.addEventListener('click', () => {
+          const lat = parseFloat(el.dataset.lat);
+          const lng = parseFloat(el.dataset.lng);
+          const name = el.querySelector('.search-result-name').textContent;
+          container.classList.remove('active');
+          document.getElementById('searchInput').value = name;
+          flyToAndCheck(lat, lng);
+        });
+      });
+    }
+
+    // ============ XARITA ============
+    // 2GIS — eng batafsil O'zbekiston ma'lumoti (do'kon, kafe, mahalla)
+    // OSM — fallback (Bepul, har joyda)
+    const MAP_PROVIDERS = {
+      '2gis': {
+        name: '2GIS',
+        sources: {
+          'base': {
+            type: 'raster',
+            tiles: [
+              'https://tile1.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1',
+              'https://tile2.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1',
+              'https://tile3.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1',
+              'https://tile4.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1'
+            ],
+            tileSize: 256,
+            attribution: '© 2GIS',
+            maxzoom: 19
+          }
+        }
+      },
+      'osm': {
+        name: 'OpenStreetMap',
+        sources: {
+          'base': {
+            type: 'raster',
+            tiles: [
+              'https://a.tile.openstreetmap.org/{z}/{x}/{y}.png',
+              'https://b.tile.openstreetmap.org/{z}/{x}/{y}.png',
+              'https://c.tile.openstreetmap.org/{z}/{x}/{y}.png'
+            ],
+            tileSize: 256,
+            attribution: '© OpenStreetMap',
+            maxzoom: 19
+          }
+        }
+      },
+      'satellite': {
+        name: 'Sun\'iy yo\'ldosh',
+        sources: {
+          'base': {
+            type: 'raster',
+            tiles: [
+              'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+            ],
+            tileSize: 256,
+            attribution: '© Esri',
+            maxzoom: 19
+          }
+        }
+      }
+    };
+
+    const MAP_PROVIDER_KEY = 'uzum-pvz-map-provider-v1';
+
+    function getCurrentProvider() {
+      return localStorage.getItem(MAP_PROVIDER_KEY) || '2gis';
+    }
+
+    function buildMapStyle() {
+      const provider = MAP_PROVIDERS[getCurrentProvider()] || MAP_PROVIDERS['2gis'];
+      return {
+        version: 8,
+        glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+        sources: provider.sources,
+        layers: [
+          { id: 'base', type: 'raster', source: 'base' }
+        ]
+      };
+    }
+
+    // Xarita provider'ni almashtirish
+    function switchMapProvider(key) {
+      if (!MAP_PROVIDERS[key]) return;
+      localStorage.setItem(MAP_PROVIDER_KEY, key);
+      // Yangi style yuklash — barcha layer/source qayta qo'shilishi kerak
+      const center = map.getCenter();
+      const zoom = map.getZoom();
+      map.setStyle(buildMapStyle());
+      map.once('styledata', () => {
+        // Bizning layerlarni qayta qo'shamiz
+        addZonesToMap();
+        addUzumMarkersToMap();
+        addCompetitorsToMap();
+        map.setCenter(center);
+        map.setZoom(zoom);
+      });
+      showToast('🗺️ ' + MAP_PROVIDERS[key].name);
+    }
+
+    function initMap() {
+      map = new maplibregl.Map({
+        container: 'map',
+        style: buildMapStyle(),
+        center: TASHKENT_CENTER,
+        zoom: 11,
+        minZoom: 4,
+        maxZoom: 18,
+        attributionControl: { compact: true }
+      });
+
+      map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+
+      map.on('load', () => {
+        addZonesToMap();
+        addUzumMarkersToMap();
+        addCompetitorsToMap();
+
+        // Xaritada bosish — joyni tekshirish
+        map.on('click', (e) => {
+          // Marker bosilganligi tekshirilmaydi (popup avto)
+          if (e.originalEvent.target.closest('.maplibregl-marker')) return;
+          flyToAndCheck(e.lngLat.lat, e.lngLat.lng, false);
+        });
+
+        // Xaritada PAN/ZOOM boshlanishi — sheet'ni kichraytirish
+        // (foydalanuvchi atrofni ko'rishni xohlasa)
+        let collapseTimer = null;
+        map.on('dragstart', () => {
+          if (sheetState === 'full') {
+            clearTimeout(collapseTimer);
+            collapseTimer = setTimeout(() => openSheet(), 50);
+          }
+        });
+
+        document.getElementById('loader').classList.add('hidden');
+      });
+
+      map.on('error', (e) => {
+        console.error('Map error:', e);
+      });
+    }
+
+    // ============ UZUM RASMIY VECTOR TILES ============
+    // Manba: api-wms.uzum.uz/franchise/api/v1/map/locations/{z}/{x}/{y}
+    // Ikkita source-layer: 'recommended' (pushti) va 'not_allowed' (kulrang)
+    // Bu ma'lumot Uzum tomonidan oldindan hisoblangan — to'liq aniq
+    function addZonesToMap() {
+      // Vector tile source — LOKAL nusxa birinchi
+      // Lokal yo'q bo'lsa Service Worker online'ga o'tkazadi
+      // location.origin + path bilan to'g'ridan-to'g'ri yozamiz (URL constructor placeholderlarni encode qiladi)
+      const base = location.origin + location.pathname.replace(/\/[^/]*$/, '/');
+      const tileUrl = base + UZUM_LOCAL_TILES;
+      map.addSource('uzum-zones', {
+        type: 'vector',
+        tiles: [tileUrl],
+        minzoom: 8,
+        maxzoom: 14
+      });
+
+      // YASHIL ZONA — "Tavsiya etamiz" (ochish mumkin)
+      map.addLayer({
+        id: 'zones-recommended-fill',
+        type: 'fill',
+        source: 'uzum-zones',
+        'source-layer': 'recommended',
+        paint: {
+          'fill-color': 'rgba(0, 200, 150, 0.45)',
+          'fill-outline-color': 'rgba(0, 168, 120, 0.85)'
+        }
+      });
+
+      // KULRANG ZONA — "Bu yerda ochib bo'lmaydi"
+      map.addLayer({
+        id: 'zones-not-allowed-fill',
+        type: 'fill',
+        source: 'uzum-zones',
+        'source-layer': 'not_allowed',
+        paint: {
+          'fill-color': 'rgba(79, 79, 79, 0.35)',
+          'fill-outline-color': 'rgba(107, 114, 128, 0.5)'
+        }
+      });
+
+      // Zona bosishda — joyni tekshirish
+      map.on('click', 'zones-recommended-fill', (e) => {
+        flyToAndCheck(e.lngLat.lat, e.lngLat.lng, false);
+      });
+      map.on('click', 'zones-not-allowed-fill', (e) => {
+        flyToAndCheck(e.lngLat.lat, e.lngLat.lng, false);
+      });
+
+      // Cursor o'zgarishi
+      ['zones-recommended-fill', 'zones-not-allowed-fill'].forEach(layerId => {
+        map.on('mouseenter', layerId, () => map.getCanvas().style.cursor = 'pointer');
+        map.on('mouseleave', layerId, () => map.getCanvas().style.cursor = '');
+      });
+    }
+
+    // Uzum PVZ markerlari — circle layer (1072 ta nuqta)
+    function addUzumMarkersToMap() {
+      const fc = {
+        type: 'FeatureCollection',
+        features: UZUM_PVZ.map((p, i) => ({
+          type: 'Feature',
+          id: i,
+          geometry: { type: 'Point', coordinates: [p.lng, p.lat] },
+          properties: { name: p.name, tuman: p.tuman || '', idx: i }
+        }))
+      };
+
+      map.addSource('uzum-pvz-points', {
+        type: 'geojson',
+        data: fc
+      });
+
+      // Uzum PVZ — pushti doiralar (Uzum saytidagidek)
+      map.addLayer({
+        id: 'uzum-point',
+        type: 'circle',
+        source: 'uzum-pvz-points',
+        paint: {
+          'circle-color': '#6B2C91',
+          'circle-radius': [
+            'interpolate', ['linear'], ['zoom'],
+            6, 2.5,
+            10, 4,
+            14, 7,
+            18, 10
+          ],
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#FFFFFF',
+          'circle-opacity': 0.95
+        }
+      });
+
+      // Bosishda — joyni tekshirish
+      map.on('click', 'uzum-point', (e) => {
+        const f = e.features[0];
+        const [lng, lat] = f.geometry.coordinates;
+        const props = f.properties;
+        new maplibregl.Popup({ offset: 12, closeButton: true })
+          .setLngLat([lng, lat])
+          .setHTML(`<strong>🍇 ${props.name || 'Uzum PVZ'}</strong>${props.tuman ? '<br>' + props.tuman : ''}`)
+          .addTo(map);
+      });
+
+      map.on('mouseenter', 'uzum-point', () => map.getCanvas().style.cursor = 'pointer');
+      map.on('mouseleave', 'uzum-point', () => map.getCanvas().style.cursor = '');
+    }
+
+    function addCompetitorsToMap() {
+      COMPETITORS.forEach(c => {
+        const el = document.createElement('div');
+        const color = c.company === 'Wildberries' ? '#CB11AB' :
+                      c.company === 'Ozon' ? '#005BFF' : '#6B7280';
+        el.style.cssText = `
+          width: 10px; height: 10px;
+          background: ${color};
+          border: 2px solid white;
+          border-radius: 3px;
+          box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+          cursor: pointer;
+        `;
+        const popup = new maplibregl.Popup({ offset: 12, closeButton: false })
+          .setHTML(`<strong>🏪 ${c.name}</strong><br>${c.company || ''}`);
+        new maplibregl.Marker({ element: el })
+          .setLngLat([c.lng, c.lat])
+          .setPopup(popup)
+          .addTo(map);
+      });
+    }
+
+    // ============ ASOSIY HANDLER ============
+    function flyToAndCheck(lat, lng, fly = true, autoOpen = true) {
+      if (UZUM_PVZ.length === 0) {
+        showToast('Ma\'lumotlar yuklanmagan');
+        return;
+      }
+
+      // Marker qo'yish
+      if (pickedMarker) pickedMarker.remove();
+      const el = document.createElement('div');
+      el.innerHTML = '📍';
+      el.style.cssText = 'font-size: 32px; cursor: pointer; transform: translateY(-12px);';
+      pickedMarker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([lng, lat])
+        .addTo(map);
+
+      // Xaritada flyTo
+      if (fly) {
+        map.flyTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), 14), speed: 1.5 });
+      }
+
+      // Tekshirish
+      const result = checkLocation(lat, lng);
+      renderSheet(result);
+      if (autoOpen) openSheet();
+    }
+
+    function renderSheet(result) {
+      const items = result.nearest.map(p => {
+        const rating = p.rating ? `<span class="pvz-rating">★ ${p.rating}</span>` : '';
+        return `
+          <div class="pvz-item">
+            <div>
+              <div class="pvz-name">${p.name}</div>
+              <div class="pvz-meta">${rating}<span>${p.tuman || ''}</span></div>
+            </div>
+            <div class="pvz-dist">${p.distance.toFixed(2)} km</div>
+          </div>
+        `;
+      }).join('');
+
+      const compItems = result.nearbyCompetitors.length > 0
+        ? result.nearbyCompetitors.map(c => `
+            <div class="pvz-item">
+              <div>
+                <div class="pvz-name">${c.name}</div>
+                <div class="pvz-meta">
+                  <span class="competitor-badge ${c.company === 'Wildberries' ? 'badge-wb' : c.company === 'Ozon' ? 'badge-ozon' : 'badge-other'}">${c.company || '?'}</span>
+                </div>
+              </div>
+              <div class="pvz-dist">${c.distance.toFixed(2)} km</div>
+            </div>
+          `).join('')
+        : '<div style="text-align:center;color:var(--muted);padding:8px 0;font-size:13px;">🎉 Atrofda raqobatchi yo\'q</div>';
+
+      const distLabel = result.distance !== null
+        ? `<div class="dist">📏 ${result.distance.toFixed(2)} km</div>`
+        : '';
+
+      const applyBtn = result.canApply
+        ? `<div class="apply-area">
+             <a href="https://promo.uzum.uz/uz/promo/pvz" target="_blank" rel="noopener" class="btn-apply">
+               📝 Uzum saytida ariza topshirish
+             </a>
+           </div>`
+        : '';
+
+      // AI Tahlil tugmasi
+      const aiBtn = `<div class="apply-area">
+        <button class="btn-ai" id="aiAnalyzeBtn" data-lat="${result.lat}" data-lng="${result.lng}" data-zone="${result.zone || 'unknown'}" data-dist="${result.distance ?? 'na'}">
+          🤖 AI orqali bu joyni tahlil qilish
+        </button>
+        <div id="aiResult" class="ai-result"></div>
+      </div>`;
+
+      // Saqlash tugmasi (favorites)
+      const isAlreadySaved = favoritesContains(result.lat, result.lng);
+      const saveBtn = `<div class="apply-area">
+        <button class="btn-save ${isAlreadySaved ? 'saved' : ''}" id="saveLocationBtn" data-lat="${result.lat}" data-lng="${result.lng}">
+          ${isAlreadySaved ? '★ Saqlangan' : '☆ Bu joyni saqlash'}
+        </button>
+      </div>`;
+
+      document.getElementById('sheetContent').innerHTML = `
+        <div class="status ${result.status}">
+          <div class="icon">${result.icon}</div>
+          <div class="title">${result.title}</div>
+          <div class="subtitle">${result.subtitle}</div>
+          ${distLabel}
+          <div class="coords">${result.lat.toFixed(5)}, ${result.lng.toFixed(5)}</div>
+        </div>
+        ${applyBtn}
+        ${saveBtn}
+        ${aiBtn}
+        ${result.nearest.length > 0 ? `
+          <div class="card">
+            <div class="card-title">🍇 Eng yaqin 3 ta Uzum</div>
+            ${items}
+          </div>
+        ` : ''}
+        <div class="card">
+          <div class="card-title">🏪 Atrofdagi raqobatchilar (${NEARBY_COMPETITOR_KM} km)</div>
+          ${compItems}
+        </div>
+      `;
+
+      // AI tugmasiga handler ulash
+      const aiButton = document.getElementById('aiAnalyzeBtn');
+      if (aiButton) {
+        aiButton.addEventListener('click', () => runAIAnalysis(result));
+      }
+
+      // Saqlash tugmasi handler
+      const saveButton = document.getElementById('saveLocationBtn');
+      if (saveButton) {
+        saveButton.addEventListener('click', () => toggleSaveLocation(result, saveButton));
+      }
+    }
+
+    // ============ YANGI PVZ TEKSHIRISH (Notifications) ============
+    const PVZ_SNAPSHOT_KEY = 'uzum-pvz-snapshot-v1';
+    const NEW_PVZ_KEY = 'uzum-pvz-new-list-v1';
+    const NOTIF_ENABLED_KEY = 'uzum-pvz-notif-enabled-v1';
+    const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 soatda bir tekshirish
+    const LAST_CHECK_KEY = 'uzum-pvz-last-check-v1';
+    const DEDUP_M = 50; // 50 m masofa = bir xil PVZ
+
+    function getSnapshot() {
+      try {
+        const raw = localStorage.getItem(PVZ_SNAPSHOT_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch(e) { return null; }
+    }
+
+    function saveSnapshot(features) {
+      try {
+        // Faqat lat/lng saqlaymiz — minimal hajm
+        const minimal = features.map(f => [
+          +f.geometry.coordinates[0].toFixed(6),
+          +f.geometry.coordinates[1].toFixed(6)
+        ]);
+        localStorage.setItem(PVZ_SNAPSHOT_KEY, JSON.stringify({
+          ts: Date.now(),
+          count: minimal.length,
+          points: minimal
+        }));
+      } catch(e) { console.warn('Snapshot saqlanmadi:', e); }
+    }
+
+    function getNewPvzList() {
+      try {
+        const raw = localStorage.getItem(NEW_PVZ_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch(e) { return []; }
+    }
+
+    function saveNewPvzList(list) {
+      try { localStorage.setItem(NEW_PVZ_KEY, JSON.stringify(list)); }
+      catch(e) {}
+    }
+
+    function isNotifEnabled() {
+      return localStorage.getItem(NOTIF_ENABLED_KEY) === '1' &&
+             'Notification' in window && Notification.permission === 'granted';
+    }
+
+    async function requestNotificationPermission() {
+      if (!('Notification' in window)) {
+        showToast('Brauzer notification\'larni qo\'llab-quvvatlamaydi');
+        return false;
+      }
+      if (Notification.permission === 'granted') {
+        localStorage.setItem(NOTIF_ENABLED_KEY, '1');
+        return true;
+      }
+      if (Notification.permission === 'denied') {
+        showToast('❌ Eslatmalar bloklangan — brauzer sozlamalaridan ruxsat bering');
+        return false;
+      }
+      const result = await Notification.requestPermission();
+      if (result === 'granted') {
+        localStorage.setItem(NOTIF_ENABLED_KEY, '1');
+        showToast('🔔 Eslatmalar yoqildi!');
+        // Test notification
+        showLocalNotification('🍇 Uzum PVZ Checker', 'Eslatmalar yoqildi! Yangi PVZ ochilganda xabar olasiz.', '/icons/icon-192.png');
+        return true;
+      }
+      return false;
+    }
+
+    function showLocalNotification(title, body, icon) {
+      if (!isNotifEnabled()) return;
+      try {
+        const notif = new Notification(title, {
+          body, icon: icon || './icons/icon-192.png',
+          badge: './icons/icon-192.png',
+          tag: 'uzum-new-pvz',
+          renotify: true,
+          requireInteraction: false
+        });
+        notif.onclick = () => { window.focus(); notif.close(); openNewPvzModal(); };
+      } catch(e) {
+        // iOS Safari'da Notification constructor ishlamaydi —
+        // Service Worker orqali yuboramiz
+        if (navigator.serviceWorker?.controller) {
+          navigator.serviceWorker.controller.postMessage({
+            type: 'show-notification',
+            title, body, icon: icon || './icons/icon-192.png'
+          });
+        }
+      }
+    }
+
+    function pointsAreEqual(a, b) {
+      // Haversine yo'q — kichik masofalarda Pythagorean yetarli
+      const dLat = (a[1] - b[1]) * 111000;
+      const dLng = (a[0] - b[0]) * 111000 * Math.cos(a[1] * Math.PI / 180);
+      return Math.sqrt(dLat*dLat + dLng*dLng) < DEDUP_M;
+    }
+
+    async function checkForNewPvz(silent = false) {
+      // 1) Onlayn dan eng so'nggi ro'yxatni olamiz
+      let latest = null;
+      try {
+        const r = await fetch(`${UZUM_API_BASE}/v1/map/delivery_points`, { cache: 'no-store' });
+        latest = await r.json();
+      } catch(e) {
+        if (!silent) showToast('❌ Yangilanish olishda xato: ' + e.message);
+        return [];
+      }
+
+      const latestFeatures = latest.features || [];
+      const snapshot = getSnapshot();
+
+      // 2) Birinchi marta — snapshotni saqlab qaytamiz
+      if (!snapshot) {
+        saveSnapshot(latestFeatures);
+        localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+        if (!silent) showToast(`✅ ${latestFeatures.length} PVZ kuzatuvga olindi`);
+        return [];
+      }
+
+      // 3) Diff topish
+      const oldPoints = snapshot.points;
+      const newPoints = latestFeatures.map(f => [
+        +f.geometry.coordinates[0].toFixed(6),
+        +f.geometry.coordinates[1].toFixed(6)
+      ]);
+
+      const truly_new = [];
+      for (const np of newPoints) {
+        const exists = oldPoints.some(op => pointsAreEqual(np, op));
+        if (!exists) truly_new.push({
+          lng: np[0], lat: np[1],
+          foundAt: new Date().toISOString()
+        });
+      }
+
+      // 4) Topilganlarni saqlash + bildirish
+      if (truly_new.length > 0) {
+        // Mavjud yangilarga qo'shamiz (50 ta limit)
+        const existing = getNewPvzList();
+        const combined = [...truly_new, ...existing].slice(0, 50);
+        saveNewPvzList(combined);
+        updateNewBadge();
+
+        // System notification
+        if (truly_new.length === 1) {
+          showLocalNotification(
+            '🆕 Yangi Uzum PVZ ochildi!',
+            `Yaqin atrofda yangi PVZ paydo bo'ldi. Xaritada ko'rib chiqing.`,
+            './icons/icon-192.png'
+          );
+        } else {
+          showLocalNotification(
+            `🆕 ${truly_new.length} ta yangi Uzum PVZ!`,
+            `O'zbekiston bo'ylab ${truly_new.length} ta yangi PVZ aniqlandi.`,
+            './icons/icon-192.png'
+          );
+        }
+        if (!silent) showToast(`🆕 ${truly_new.length} ta yangi PVZ topildi!`);
+      } else if (!silent) {
+        showToast('✓ Yangi PVZ yo\'q — baza bilan bir xil');
+      }
+
+      // 5) Snapshot va checkpoint yangilash
+      saveSnapshot(latestFeatures);
+      localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+
+      return truly_new;
+    }
+
+    async function maybeCheckForNew() {
+      // Avtomatik tekshirish — ko'pi bilan 6 soatda bir
+      const last = +localStorage.getItem(LAST_CHECK_KEY) || 0;
+      if (Date.now() - last < CHECK_INTERVAL_MS) return;
+      await checkForNewPvz(true); // silent
+    }
+
+    function updateNewBadge() {
+      const badge = document.getElementById('newBadge');
+      if (!badge) return;
+      const count = getNewPvzList().length;
+      badge.textContent = count > 0 ? count : '';
+      badge.style.display = count > 0 ? 'grid' : 'none';
+    }
+
+    function openNewPvzModal() {
+      const list = getNewPvzList();
+      const modal = document.getElementById('newModal');
+      const content = document.getElementById('newList');
+      const headerInfo = document.getElementById('newHeaderInfo');
+
+      const snapshot = getSnapshot();
+      const lastCheck = +localStorage.getItem(LAST_CHECK_KEY) || 0;
+      const lastDate = lastCheck ? new Date(lastCheck) : null;
+      const checkText = lastDate
+        ? `Oxirgi tekshiruv: ${lastDate.getDate()}.${lastDate.getMonth()+1}.${lastDate.getFullYear()} ${String(lastDate.getHours()).padStart(2,'0')}:${String(lastDate.getMinutes()).padStart(2,'0')}`
+        : 'Hali tekshirilmadi';
+      const baseCount = snapshot?.count ?? '—';
+      headerInfo.innerHTML = `<span>📊 Bazada: <strong>${baseCount}</strong> ta PVZ</span><span>${checkText}</span>`;
+
+      if (list.length === 0) {
+        content.innerHTML = `
+          <div style="text-align:center;padding:32px 20px;color:var(--muted);">
+            <div style="font-size:48px;margin-bottom:12px;opacity:0.5;">🔍</div>
+            <div style="font-weight:700;margin-bottom:6px;color:var(--text);">Hozircha yangi PVZ yo'q</div>
+            <div style="font-size:13px;line-height:1.4;">Tekshirish tugmasi orqali yangilang yoki avtomatik 6 soatda bir tekshiriladi.</div>
+            <button class="btn-ai" style="margin-top:16px;width:100%;background:linear-gradient(135deg,#00C896,#00A878);box-shadow:0 4px 14px rgba(0,200,150,0.35);" onclick="checkForNewPvz(false).then(()=>openNewPvzModal())">
+              🔄 Hozir tekshirish
+            </button>
+          </div>
+        `;
+      } else {
+        const items = list.map((p, i) => {
+          const d = new Date(p.foundAt);
+          const dateStr = `${d.getDate()}.${d.getMonth()+1} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+          return `
+            <div class="fav-item" data-lat="${p.lat}" data-lng="${p.lng}">
+              <div class="fav-item-main">
+                <div class="fav-item-icon" style="background:rgba(255,107,157,0.18);">🆕</div>
+                <div class="fav-item-text">
+                  <div class="fav-item-name">Yangi PVZ #${list.length - i}</div>
+                  <div class="fav-item-meta">📍 ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} · 🗓️ ${dateStr}</div>
+                </div>
+              </div>
+              <div class="fav-item-actions">
+                <button class="fav-btn fav-go" data-lat="${p.lat}" data-lng="${p.lng}">📍</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        content.innerHTML = `
+          <button class="btn-ai" style="margin:8px 4px 12px;width:calc(100% - 8px);background:linear-gradient(135deg,#00C896,#00A878);box-shadow:0 4px 14px rgba(0,200,150,0.35);" onclick="checkForNewPvz(false).then(()=>openNewPvzModal())">
+            🔄 Hozir tekshirish
+          </button>
+          ${items}
+          <button class="btn-save" style="margin:8px 4px;" onclick="if(confirm('Barchani o\\'chirilsinmi?')){ saveNewPvzList([]); updateNewBadge(); openNewPvzModal(); }">
+            🗑️ Ro'yxatni tozalash
+          </button>
+        `;
+
+        content.querySelectorAll('.fav-item').forEach(el => {
+          const handler = () => {
+            const lat = +el.dataset.lat, lng = +el.dataset.lng;
+            closeNewPvzModal();
+            flyToAndCheck(lat, lng);
+          };
+          el.querySelector('.fav-go').addEventListener('click', (e) => { e.stopPropagation(); handler(); });
+          el.addEventListener('click', handler);
+        });
+      }
+      modal.classList.add('active');
+    }
+
+    function closeNewPvzModal() {
+      document.getElementById('newModal').classList.remove('active');
+    }
+
+    // ============ FAVORITES (Saqlangan joylar) ============
+    const FAVORITES_KEY = 'uzum-pvz-favorites-v1';
+    const FAVORITE_DEDUP_RADIUS_M = 100; // 100 m dan kichik masofa = bir xil joy
+
+    function loadFavorites() {
+      try {
+        const raw = localStorage.getItem(FAVORITES_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch(e) { return []; }
+    }
+
+    function saveFavorites(list) {
+      try {
+        localStorage.setItem(FAVORITES_KEY, JSON.stringify(list));
+        updateFavBadge();
+      } catch(e) { showToast('Saqlab bo\'lmadi: ' + e.message); }
+    }
+
+    function favoritesContains(lat, lng) {
+      const list = loadFavorites();
+      return list.some(f => getDistance(f.lat, f.lng, lat, lng) * 1000 < FAVORITE_DEDUP_RADIUS_M);
+    }
+
+    async function toggleSaveLocation(result, btnEl) {
+      const list = loadFavorites();
+      const existingIdx = list.findIndex(f =>
+        getDistance(f.lat, f.lng, result.lat, result.lng) * 1000 < FAVORITE_DEDUP_RADIUS_M
+      );
+
+      if (existingIdx >= 0) {
+        // O'chirish
+        list.splice(existingIdx, 1);
+        saveFavorites(list);
+        btnEl.classList.remove('saved');
+        btnEl.innerHTML = '☆ Bu joyni saqlash';
+        showToast('🗑️ Olib tashlandi');
+        return;
+      }
+
+      // Saqlash — avval manzilni Nominatim'dan olish
+      let address = '';
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${result.lat}&lon=${result.lng}&format=json&accept-language=uz,ru,en&zoom=18`);
+        const j = await r.json();
+        // Qisqa manzil yasash
+        const a = j.address || {};
+        const parts = [a.road, a.house_number, a.suburb || a.neighbourhood, a.city || a.town || a.village].filter(Boolean);
+        address = parts.length > 0 ? parts.join(', ') : (j.display_name?.split(',').slice(0,2).join(',') || '');
+      } catch(e) {}
+
+      const fav = {
+        id: Date.now(),
+        lat: +result.lat.toFixed(6),
+        lng: +result.lng.toFixed(6),
+        name: address || `${result.lat.toFixed(4)}, ${result.lng.toFixed(4)}`,
+        zone: result.zone || 'unknown',
+        status: result.status,
+        distance: result.distance ? +result.distance.toFixed(2) : null,
+        nearest: result.nearest?.[0]?.name || null,
+        savedAt: new Date().toISOString()
+      };
+      list.unshift(fav); // eng yangi birinchi
+      saveFavorites(list);
+      btnEl.classList.add('saved');
+      btnEl.innerHTML = '★ Saqlangan';
+      showToast(`⭐ Saqlandi (${list.length} ta)`);
+    }
+
+    function updateFavBadge() {
+      const badge = document.getElementById('favBadge');
+      if (!badge) return;
+      const count = loadFavorites().length;
+      badge.textContent = count > 0 ? count : '';
+      badge.style.display = count > 0 ? 'grid' : 'none';
+    }
+
+    function openFavoritesModal() {
+      const list = loadFavorites();
+      const modal = document.getElementById('favModal');
+      const content = document.getElementById('favList');
+
+      if (list.length === 0) {
+        content.innerHTML = `
+          <div style="text-align:center;padding:40px 20px;color:var(--muted);">
+            <div style="font-size:48px;margin-bottom:12px;opacity:0.5;">📍</div>
+            <div style="font-weight:700;margin-bottom:6px;color:var(--text);">Saqlangan joylar yo'q</div>
+            <div style="font-size:13px;line-height:1.4;">Joyni tekshirgandan keyin <strong>☆ Saqlash</strong> tugmasini bosing.</div>
+          </div>
+        `;
+      } else {
+        content.innerHTML = list.map(f => {
+          const statusClass = f.status === 'green' ? 'green' : f.status === 'red' ? 'red' : 'yellow';
+          const statusIcon = f.status === 'green' ? '✅' : f.status === 'red' ? '❌' : '🟡';
+          const date = new Date(f.savedAt);
+          const dateStr = `${date.getDate()}.${date.getMonth()+1}.${date.getFullYear()}`;
+          return `
+            <div class="fav-item" data-id="${f.id}" data-lat="${f.lat}" data-lng="${f.lng}">
+              <div class="fav-item-main">
+                <div class="fav-item-icon ${statusClass}">${statusIcon}</div>
+                <div class="fav-item-text">
+                  <div class="fav-item-name">${f.name}</div>
+                  <div class="fav-item-meta">
+                    ${f.distance !== null ? `📏 ${f.distance} km` : ''} ·
+                    🗓️ ${dateStr}
+                  </div>
+                </div>
+              </div>
+              <div class="fav-item-actions">
+                <button class="fav-btn fav-go" data-id="${f.id}" title="Bu joyga o'tish">📍</button>
+                <button class="fav-btn fav-del" data-id="${f.id}" title="O'chirish">🗑️</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        // Handler'lar
+        content.querySelectorAll('.fav-go').forEach(b => {
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const id = +b.dataset.id;
+            const f = list.find(x => x.id === id);
+            if (f) {
+              closeFavoritesModal();
+              flyToAndCheck(f.lat, f.lng);
+            }
+          });
+        });
+        content.querySelectorAll('.fav-del').forEach(b => {
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const id = +b.dataset.id;
+            const filtered = list.filter(x => x.id !== id);
+            saveFavorites(filtered);
+            openFavoritesModal(); // qayta render
+            showToast('🗑️ O\'chirildi');
+          });
+        });
+        // Itemga bosish — go ga ekvivalent
+        content.querySelectorAll('.fav-item').forEach(el => {
+          el.addEventListener('click', () => {
+            const id = +el.dataset.id;
+            const f = list.find(x => x.id === id);
+            if (f) {
+              closeFavoritesModal();
+              flyToAndCheck(f.lat, f.lng);
+            }
+          });
+        });
+      }
+      modal.classList.add('active');
+    }
+
+    function closeFavoritesModal() {
+      document.getElementById('favModal').classList.remove('active');
+    }
+
+    // ============ AI TAHLIL (Pollinations.ai - BEPUL, kalitsiz) ============
+    async function runAIAnalysis(result) {
+      const btn = document.getElementById('aiAnalyzeBtn');
+      const out = document.getElementById('aiResult');
+      if (!btn || !out) return;
+
+      btn.disabled = true;
+      btn.innerHTML = '<span class="loader"></span> AI tahlil qilmoqda…';
+      out.innerHTML = '';
+
+      // Manzilni Nominatim orqali olish (reverse geocoding)
+      let address = '';
+      try {
+        const geoRes = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${result.lat}&lon=${result.lng}&format=json&accept-language=uz,ru,en`);
+        const geo = await geoRes.json();
+        address = geo.display_name || '';
+      } catch(e) {}
+
+      // Promptni tayyorlash
+      const zoneText = result.zone === 'recommended' ? 'Uzum tomonidan TAVSIYA ETILGAN zona (ochish mumkin)' :
+                       result.zone === 'not_allowed' ? 'Uzum tomonidan TAQIQLANGAN zona (ochib bo\'lmaydi)' :
+                       'Aniqlanmagan zona';
+      const nearestText = result.nearest.length > 0
+        ? result.nearest.slice(0,3).map(p => `${p.name} (${p.distance.toFixed(2)} km)`).join(', ')
+        : 'Yaqinda Uzum PVZ yo\'q';
+      const compText = result.nearbyCompetitors.length > 0
+        ? result.nearbyCompetitors.map(c => `${c.company} ${c.distance.toFixed(2)} km`).join(', ')
+        : 'Atrofda raqobatchi yo\'q';
+
+      const prompt = `Sen O'zbekistondagi Uzum Market topshirish punkti (PVZ) ochish bo'yicha biznes maslahatchisan. Quyidagi joyni TAHLIL QIL va O'ZBEK TILIDA javob ber (qisqa, 4-6 jumla):
+
+Joy: ${address || `${result.lat.toFixed(5)}, ${result.lng.toFixed(5)}`}
+Uzum zona statusi: ${zoneText}
+Eng yaqin Uzum PVZ: ${result.distance !== null ? result.distance.toFixed(2) + ' km' : 'aniqlanmagan'}
+Yaqindagi Uzum'lar: ${nearestText}
+Atrofdagi raqobatchilar: ${compText}
+
+JAVOB FORMATI (O'ZBEK TILIDA):
+🎯 Umumiy baho: [yaxshi/o'rta/yomon]
+✅ Afzalliklari: ...
+⚠️ Kamchiliklari: ...
+💡 Tavsiya: ...
+
+Qisqa va aniq yoz. Marketing matni emas, real tahlil ber.`;
+
+      let text = '';
+      try {
+        // Pollinations.ai — BEPUL, kalitsiz AI (anonymous tier)
+        // referrer:"anonymous-app" body parametri — auth deprecation bypass
+        const res = await fetch('https://text.pollinations.ai/openai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [
+              { role: 'system', content: 'Sen O\'zbek tilida yozadigan biznes maslahatchisan. Qisqa, aniq va foydali javob ber.' },
+              { role: 'user', content: prompt }
+            ],
+            model: 'openai-fast',
+            referrer: 'uzum-pvz-checker',
+            seed: Math.floor(Math.random() * 99999)
+          })
+        });
+        if (!res.ok) throw new Error('AI javob bermadi (status ' + res.status + ')');
+        const raw = await res.text();
+        if (raw.includes('IMPORTANT NOTICE') || raw.includes('legacy text API')) {
+          throw new Error('AI servisi vaqtinchalik mavjud emas');
+        }
+        let parsed = null;
+        try { parsed = JSON.parse(raw); } catch(e) {}
+        text = parsed?.choices?.[0]?.message?.content || raw;
+
+        // Markdown-like formatlash
+        const formatted = text
+          .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+          .replace(/\n/g, '<br>')
+          .trim();
+
+        out.innerHTML = `
+          <div class="ai-content">
+            <div class="ai-header">🤖 AI Tahlil</div>
+            <div class="ai-body">${formatted}</div>
+            <div class="ai-footer">Pollinations.ai · Bepul AI</div>
+          </div>
+        `;
+        btn.innerHTML = '🔄 Qayta tahlil qilish';
+      } catch(err) {
+        out.innerHTML = `<div class="ai-error">❌ AI tahlil xatosi: ${err.message}. Internetingizni tekshiring.</div>`;
+        btn.innerHTML = '🤖 AI orqali bu joyni tahlil qilish';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function openSheet() {
+      const sheet = document.getElementById('sheet');
+      sheet.classList.add('open');
+      sheet.classList.remove('full', 'collapsed');
+      sheetState = 'open';
+    }
+    function closeSheet() {
+      const sheet = document.getElementById('sheet');
+      sheet.classList.remove('open', 'full');
+      sheet.classList.add('collapsed');
+      sheetState = 'collapsed';
+    }
+    function fullSheet() {
+      const sheet = document.getElementById('sheet');
+      sheet.classList.add('open', 'full');
+      sheet.classList.remove('collapsed');
+      sheetState = 'full';
+    }
+    function toggleSheet() {
+      if (sheetState === 'collapsed' || sheetState === 'peek') openSheet();
+      else if (sheetState === 'open') fullSheet();
+      else closeSheet();
+    }
+
+    function showToast(msg) {
+      const existing = document.querySelector('.toast');
+      if (existing) existing.remove();
+      const t = document.createElement('div');
+      t.className = 'toast';
+      t.textContent = msg;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 3500);
+    }
+
+    // ============ EVENT HANDLERLAR ============
+
+    // Sheet handle bosish — kengaytirish/yopish
+    document.getElementById('sheetHandle').addEventListener('click', toggleSheet);
+    // X yopish tugmasi
+    document.getElementById('sheetClose').addEventListener('click', closeSheet);
+
+    // SWIPE DOWN sheet'ni yopish uchun
+    (() => {
+      const sheet = document.getElementById('sheet');
+      const top = document.querySelector('.sheet-top');
+      let startY = 0, currentY = 0, dragging = false;
+
+      const onStart = (e) => {
+        startY = (e.touches?.[0]?.clientY ?? e.clientY);
+        currentY = startY;
+        dragging = true;
+        sheet.style.transition = 'none';
+      };
+      const onMove = (e) => {
+        if (!dragging) return;
+        currentY = (e.touches?.[0]?.clientY ?? e.clientY);
+        const dy = currentY - startY;
+        if (dy > 0) sheet.style.transform = `translateY(calc(${sheetState === 'full' ? '0%' : (sheetState === 'open' ? '0%' : '100%')} + ${dy}px))`;
+      };
+      const onEnd = () => {
+        if (!dragging) return;
+        dragging = false;
+        sheet.style.transition = '';
+        sheet.style.transform = '';
+        const dy = currentY - startY;
+        if (dy > 80) {
+          // Pastga sezilarli swipe — yopish
+          if (sheetState === 'full') openSheet();
+          else closeSheet();
+        } else if (dy < -50) {
+          // Yuqoriga swipe — to'liq ochish
+          if (sheetState === 'open') fullSheet();
+          else if (sheetState === 'collapsed') openSheet();
+        }
+      };
+
+      top.addEventListener('touchstart', onStart, { passive: true });
+      top.addEventListener('touchmove', onMove, { passive: true });
+      top.addEventListener('touchend', onEnd);
+      top.addEventListener('mousedown', onStart);
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onEnd);
+    })();
+
+    // GPS tugmasi — maxsus rejim:
+    // 1. Joyni aniqlash, marker qo'yish, xaritada zonega uchish
+    // 2. Sheet'ni faqat "peek" rejimida ochish (atrofni ko'rish uchun)
+    // 3. Yuqorida baner — "Hozirgi joy: status" — bosib tafsilotlar
+    document.getElementById('gpsBtn').addEventListener('click', () => {
+      const btn = document.getElementById('gpsBtn');
+      if (!navigator.geolocation) {
+        showToast('Brauzeringiz GPS ni qo\'llab-quvvatlamaydi');
+        return;
+      }
+      btn.classList.add('loading');
+      btn.textContent = '⏳';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          btn.classList.remove('loading');
+          btn.textContent = '📍';
+
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+
+          // User marker (pulsatsiyali)
+          if (userMarker) userMarker.remove();
+          const el = document.createElement('div');
+          el.className = 'user-location-marker';
+          el.innerHTML = '<div class="ulm-pulse"></div><div class="ulm-dot"></div>';
+          userMarker = new maplibregl.Marker({ element: el })
+            .setLngLat([lng, lat])
+            .addTo(map);
+
+          // Xaritada zoom 15 ga uchish — atrofni ko'rsatish uchun
+          map.flyTo({ center: [lng, lat], zoom: 15, speed: 1.5, animate: true });
+
+          // 2 sek kutish (tile yuklanishi uchun), keyin statusni aniqlash
+          setTimeout(() => {
+            const result = checkLocation(lat, lng);
+            renderSheet(result);
+            showGpsBanner(result);
+            // Sheet ochilmaydi — user atrofni ko'rib chiqishi mumkin
+            closeSheet();
+          }, 2200);
+        },
+        (err) => {
+          btn.classList.remove('loading');
+          btn.textContent = '📍';
+          let msg = 'GPS xatosi';
+          if (err.code === 1) msg = 'GPS ruxsati berilmagan';
+          else if (err.code === 2) msg = 'Joylashuv topilmadi';
+          else if (err.code === 3) msg = 'GPS javob bermadi';
+          showToast(msg);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      );
+    });
+
+    // Yuqori baner — "Hozirgi joy: ✅ Ochish mumkin" - bosib tafsilot
+    function showGpsBanner(result) {
+      const existing = document.getElementById('gpsBanner');
+      if (existing) existing.remove();
+
+      const statusColor = result.status === 'green' ? '#00C896' :
+                          result.status === 'red' ? '#FF3B5C' : '#FFC845';
+      const statusBg = result.status === 'green' ? 'rgba(0, 200, 150, 0.95)' :
+                       result.status === 'red' ? 'rgba(255, 59, 92, 0.95)' :
+                       'rgba(255, 200, 69, 0.95)';
+      const banner = document.createElement('div');
+      banner.id = 'gpsBanner';
+      banner.className = 'gps-banner';
+      banner.style.background = statusBg;
+      banner.innerHTML = `
+        <div class="gpsb-icon">${result.icon}</div>
+        <div class="gpsb-text">
+          <div class="gpsb-title">${result.title}</div>
+          <div class="gpsb-sub">📏 Eng yaqin Uzum ${result.distance !== null ? result.distance.toFixed(2) + ' km' : 'aniqlanmagan'} · <strong>Atrofni ko'ring</strong></div>
+        </div>
+        <button class="gpsb-detail">Tafsilot ›</button>
+        <button class="gpsb-close" aria-label="Yopish">✕</button>
+      `;
+      document.body.appendChild(banner);
+
+      // Klik handlers
+      banner.querySelector('.gpsb-detail').addEventListener('click', () => {
+        openSheet();
+      });
+      banner.querySelector('.gpsb-close').addEventListener('click', () => {
+        banner.remove();
+      });
+      // Klik bo'sh joyga — sheet ochish
+      banner.addEventListener('click', (e) => {
+        if (e.target === banner || e.target.closest('.gpsb-text') || e.target.closest('.gpsb-icon')) {
+          openSheet();
+        }
+      });
+
+      // 8 sek keyin avtomatik yopiladi
+      setTimeout(() => {
+        if (banner.parentElement) banner.classList.add('gps-banner-fading');
+        setTimeout(() => banner.remove(), 500);
+      }, 8000);
+    }
+
+    // Qidiruv input — debounce
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      clearTimeout(searchTimer);
+      const q = e.target.value.trim();
+      if (q.length < 2) {
+        document.getElementById('searchResults').classList.remove('active');
+        return;
+      }
+      searchTimer = setTimeout(async () => {
+        const results = await searchAddress(q);
+        renderSearchResults(results);
+      }, 350);
+    });
+
+    // Qidirish tugmasi
+    document.getElementById('searchBtn').addEventListener('click', async () => {
+      const q = document.getElementById('searchInput').value.trim();
+      if (!q) return;
+      const results = await searchAddress(q);
+      if (results.length > 0) {
+        const r = results[0];
+        document.getElementById('searchResults').classList.remove('active');
+        flyToAndCheck(parseFloat(r.lat), parseFloat(r.lon));
+      } else {
+        showToast('Manzil topilmadi');
+      }
+    });
+
+    // Enter key
+    document.getElementById('searchInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('searchBtn').click();
+      }
+    });
+
+    // Tashqariga bosish — qidiruv natijalarni yashirish
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.search')) {
+        document.getElementById('searchResults').classList.remove('active');
+      }
+    });
+
+    // ============ FAVORITES EVENT HANDLERS ============
+    document.getElementById('favBtn').addEventListener('click', openFavoritesModal);
+    document.getElementById('favModalClose').addEventListener('click', closeFavoritesModal);
+    document.getElementById('favModal').addEventListener('click', (e) => {
+      if (e.target.id === 'favModal') closeFavoritesModal();
+    });
+
+    // ============ XARITA QATLAMLARI ============
+    function openLayersModal() {
+      const cur = getCurrentProvider();
+      const descriptions = {
+        '2gis': '✨ Eng batafsil O\'zbekistondagi do\'kon, kafe, mahalla. Mahalliy xizmat.',
+        'osm': 'Bepul, ochiq xarita. Asosiy ko\'cha va joylar.',
+        'satellite': 'Sun\'iy yo\'ldosh tasviri. Binolar va relyef ko\'rinadi.'
+      };
+      const icons = { '2gis': '🇺🇿', 'osm': '🌍', 'satellite': '🛰️' };
+
+      const cards = Object.entries(MAP_PROVIDERS).map(([key, p]) => `
+        <div class="layer-card ${cur === key ? 'active' : ''}" data-key="${key}">
+          <div class="layer-card-icon" style="background:${cur === key ? 'rgba(139,63,174,0.12)' : 'var(--bg)'};">${icons[key]}</div>
+          <div class="layer-card-text">
+            <div class="layer-card-name">${p.name}</div>
+            <div class="layer-card-desc">${descriptions[key] || ''}</div>
+          </div>
+          <div class="layer-card-check">✓</div>
+        </div>
+      `).join('');
+
+      document.getElementById('layersList').innerHTML = cards;
+      document.getElementById('layersModal').classList.add('active');
+
+      document.querySelectorAll('.layer-card').forEach(el => {
+        el.addEventListener('click', () => {
+          const key = el.dataset.key;
+          switchMapProvider(key);
+          closeLayersModal();
+        });
+      });
+    }
+
+    function closeLayersModal() {
+      document.getElementById('layersModal').classList.remove('active');
+    }
+
+    document.getElementById('layersBtn').addEventListener('click', openLayersModal);
+    document.getElementById('layersModalClose').addEventListener('click', closeLayersModal);
+    document.getElementById('layersModal').addEventListener('click', (e) => {
+      if (e.target.id === 'layersModal') closeLayersModal();
+    });
+
+    // ============ YANGI PVZ EVENT HANDLERS ============
+    document.getElementById('newBtn').addEventListener('click', openNewPvzModal);
+    document.getElementById('newModalClose').addEventListener('click', closeNewPvzModal);
+    document.getElementById('newModal').addEventListener('click', (e) => {
+      if (e.target.id === 'newModal') closeNewPvzModal();
+    });
+    document.getElementById('notifToggleBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('notifToggleBtn');
+      if (isNotifEnabled()) {
+        // O'chirib qo'yish — faqat localStorage flag
+        localStorage.removeItem(NOTIF_ENABLED_KEY);
+        btn.classList.remove('enabled');
+        btn.textContent = '🔔 Eslatmalarni yoqish';
+        showToast('🔕 Eslatmalar o\'chirildi');
+      } else {
+        const ok = await requestNotificationPermission();
+        if (ok) {
+          btn.classList.add('enabled');
+          btn.textContent = '🔔 Eslatmalar yoqilgan ✓';
+        }
+      }
+    });
+    // Modal ochilganda tugma holatini yangilash
+    const origOpenNew = openNewPvzModal;
+    openNewPvzModal = function() {
+      origOpenNew();
+      const btn = document.getElementById('notifToggleBtn');
+      if (isNotifEnabled()) {
+        btn.classList.add('enabled');
+        btn.textContent = '🔔 Eslatmalar yoqilgan ✓';
+      } else {
+        btn.classList.remove('enabled');
+        btn.textContent = '🔔 Eslatmalarni yoqish';
+      }
+    };
+
+    // ============ START ============
+    (async function start() {
+      try {
+        await loadData();
+        initMap();
+        updateFavBadge();
+        updateNewBadge();
+        // 3 sekunddan keyin (xarita yuklanish bilan band bo'lmasin) avtomatik tekshirish
+        setTimeout(() => maybeCheckForNew(), 3000);
+        // Har 30 daqiqada ham tekshirish (foydalanuvchi tab'da o'tirgan bo'lsa)
+        setInterval(() => maybeCheckForNew(), 30 * 60 * 1000);
+      } catch (err) {
+        console.error(err);
+        document.getElementById('loader').innerHTML = `
+          <div style="text-align:center;padding:20px;">
+            <div style="font-size:32px;margin-bottom:8px;">😕</div>
+            <div style="font-weight:700;color:#FF3B5C;">Xato: ${err.message}</div>
+          </div>
+        `;
+      }
+    })();
+
+    // PWA — Service Worker + Periodic Background Sync
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', async () => {
+        try {
+          const reg = await navigator.serviceWorker.register('service-worker.js');
+
+          // Periodic Background Sync (Chrome PWA) — har 6 soatda yangi PVZ tekshirish
+          if ('periodicSync' in reg && navigator.permissions) {
+            try {
+              const status = await navigator.permissions.query({ name: 'periodic-background-sync' });
+              if (status.state === 'granted') {
+                await reg.periodicSync.register('check-new-pvz', {
+                  minInterval: 6 * 60 * 60 * 1000 // 6 soat
+                });
+                console.log('✅ Periodic sync ro\'yxatdan o\'tdi');
+              }
+            } catch(e) { /* not supported on this browser */ }
+          }
+
+          // SW dan kelgan xabarlar (notification bosilganda)
+          navigator.serviceWorker.addEventListener('message', (e) => {
+            if (e.data?.type === 'open-new-modal') {
+              openNewPvzModal();
+            }
+          });
+        } catch(e) { console.warn('SW xato:', e); }
+      });
+    }
+
+    // URL param ?new=1 — modal'ni avtomatik ochish
+    if (new URLSearchParams(location.search).get('new') === '1') {
+      setTimeout(() => openNewPvzModal(), 1500);
+    }
+  </script>
+</body>
+</html>

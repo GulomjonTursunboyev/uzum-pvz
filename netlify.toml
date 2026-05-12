@@ -1,0 +1,35 @@
+# Netlify konfiguratsiyasi — Uzum PVZ Checker
+[build]
+  publish = "."
+
+# .pbf fayllar uchun to'g'ri MIME type
+[[headers]]
+  for = "/data/tiles/*.pbf"
+  [headers.values]
+    Content-Type = "application/x-protobuf"
+    Cache-Control = "public, max-age=86400"
+
+# Service Worker — kesh qilinmasin (har gal yangilanish kerak)
+[[headers]]
+  for = "/service-worker.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+# Manifest
+[[headers]]
+  for = "/manifest.json"
+  [headers.values]
+    Content-Type = "application/manifest+json"
+    Cache-Control = "public, max-age=3600"
+
+# Statik resurslar
+[[headers]]
+  for = "/icons/*"
+  [headers.values]
+    Cache-Control = "public, max-age=2592000"
+
+[[headers]]
+  for = "/data/uzum-delivery-points.geojson"
+  [headers.values]
+    Content-Type = "application/json"
+    Cache-Control = "public, max-age=86400"
